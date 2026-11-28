@@ -1,0 +1,53 @@
+=== SurgeSense setup Sat 28 Nov 2026 12:54:59 EST ===
+python: /Library/Frameworks/Python.framework/Versions/3.11/bin/python3  Python 3.11.4
+--- installed versions:
+altair==6.3.0
+joblib==1.6.0
+numpy==2.4.6
+pandas==3.1.1
+scikit-learn==1.9.1
+streamlit==1.67.0
+[1/4] Downloading hourly weather from Open-Meteo (no key needed)...
+      saved 13,152 hours to data/weather_toronto_hourly.csv
+      13,152 hourly rows, 2024-06-01 to 2025-11-30
+[2/4] Simulating the site on that weather...
+      80,117 startup rows (41,118 routine + 38,999 what-if)
+      calibrated transient capability K = 206.3 kVA -> routine trips in months 1-7: 4
+[3/4] Training models...
+  train rows 53,578 (trips 688), validation 13,316 (trips 44), test 13,223 (trips 175)
+  Logistic regression  validation PR-AUC 0.093  cost 1838 min
+  Random forest        validation PR-AUC 0.285  cost 1084 min
+  Spec-sheet rule      validation PR-AUC 0.029  cost 2530 min
+  Overlap rule         validation PR-AUC 0.057  cost 1850 min
+  chosen model: Random forest
+[4/4] Evaluating on the unseen test months (16-18)...
+  month 13: trips  13  PR-AUC static 0.282 adaptive 0.282 rule 0.066 | cost static 234 adaptive 234 rule 490
+  month 14: trips  13  PR-AUC static 0.243 adaptive 0.298 rule 0.038 | cost static 324 adaptive 374 rule 626
+  month 15: trips  18  PR-AUC static 0.361 adaptive 0.332 rule 0.108 | cost static 526 adaptive 562 rule 734
+  month 16: trips  22  PR-AUC static 0.261 adaptive 0.291 rule 0.098 | cost static 618 adaptive 666 rule 900
+  month 17: trips  61  PR-AUC static 0.379 adaptive 0.372 rule 0.167 | cost static 1230 adaptive 1272 rule 2146
+  month 18: trips  92  PR-AUC static 0.697 adaptive 0.684 rule 0.266 | cost static 984 adaptive 846 rule 2786
+
+  TEST SET (months 16-18)
+  method                          caught  missed   false  PR-AUC  cost(min)
+  Today: no warning system             0     175       0     nan      10500
+  Spec-sheet rule (baseline)          29     146     144   0.144       9048
+  Engineer's overlap rule (baseline)      92      83     426   0.182       5832
+  Logistic regression                145      30    1294   0.299       4388
+  Random forest                      148      27     606   0.535       2832
+  routine days: {'startups': 6723, 'working_days': 65, 'trips': 10, 'model_caught': 6, 'model_false_alarms': 33, 'rule_caught': 2, 'rule_false_alarms': 9, 'model_false_alarms_per_day': 0.5076923076923077, 'rule_false_alarms_per_day': 0.13846153846153847}
+  compressor fault: {'fault_compressor_starts': 709, 'fault_trips': 21, 'fault_recall': 0.5714285714285714, 'normal_compressor_recall': 0.9302325581395349}
+
+Done in 25 s. Model saved to models/surge_model.joblib
+Start the app with:  streamlit run app.py
+PASS test_no_hidden_columns_are_features
+PASS test_model_loads_and_predicts
+PASS test_missing_battery_reading_does_not_crash
+PASS test_planner_returns_every_order
+PASS test_weather_never_raises_offline
+PASS test_keyword_parser
+all 6 tests passed
+30 test requests
+keyword parser: {'machine to start': '100%', 'running set': '100%', 'last start': '100%', 'all correct': '100%'}
+LLM parser:     skipped (no GROQ_API_KEY set)
+=== SETUP OK - starting the app ===

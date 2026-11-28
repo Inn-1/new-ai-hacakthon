@@ -1,0 +1,31 @@
+text,proposed,running,last_start
+can I start the crane now,tower_crane,,
+want to start the tower crane while the compressor is running,tower_crane,compressor,
+is it ok to turn on the compressor? crane and hoist are already on,compressor,tower_crane;hoist,
+the compressor just started. can I start the crane?,tower_crane,compressor,compressor
+switch on the hoist,hoist,,
+fire up the concrete pump for the pour,concrete_pump,,
+can we start the concrete pump with the crane going,concrete_pump,tower_crane,
+I need the welder on. tools are running,welder,workshop,
+start the dewatering pump please,dewater_1,,
+crane kicked on 5 seconds ago - ok to start the compressor?,compressor,tower_crane,tower_crane
+the hoist started 10 sec ago can i run the crane,tower_crane,hoist,hoist
+turn on the air compressor,compressor,,
+lift is running and the welder is on. start the crane?,tower_crane,hoist;welder,
+want to use the power tools,workshop,,
+water pump came on a few seconds ago. start the hoist?,hoist,dewater_1,dewater_1
+ok to bring on the crane? compressor and welding set running,tower_crane,compressor;welder,
+start the pump for the pour now the crane is already running,concrete_pump,tower_crane,
+can i switch on the welder,welder,,
+compressor started 2 seconds ago and I want to start the hoist,hoist,compressor,compressor
+is the generator ok if I start the crane,tower_crane,,
+crane,tower_crane,,
+start the materials hoist with the compressor running,hoist,compressor,
+turn on the sump pump,dewater_1,,
+we're about to start the concrete pump. hoist and tools are going,concrete_pump,hoist;workshop,
+can i power up the crane? the concrete pump is running,tower_crane,concrete_pump,
+the welder just started. ok to start the compressor,compressor,welder,welder
+start the saw in the workshop,workshop,,
+I'd like to start the compresser,compressor,,
+run the hoist while the crane is on,hoist,tower_crane,
+crane started 1 minute ago can I start the concrete pump,concrete_pump,tower_crane,tower_crane
