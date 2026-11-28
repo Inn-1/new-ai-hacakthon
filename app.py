@@ -182,7 +182,7 @@ def show_recommendations(res, proposed):
 
 
 # ---------------------------------------------------------------------------
-tabs = st.tabs(["1 · Can I start it?", "2 · Plan a startup sequence", "3 · Does the site change over time?",
+tabs = st.tabs(["1 · Can I start it?", "2 · Plan a startup sequence", "3 · Same startup, every day",
                 "4 · How good is the model?", "5 · Ask in words (optional AI)"])
 
 # ---- Tab 1: main path ------------------------------------------------------
@@ -268,56 +268,131 @@ with tabs[1]:
                          hide_index=True, use_container_width=True)
             st.write("Everyone at once: " + ", ".join(f"{name(s['machine'])} {pct(s['risk'])}" for s in naive["steps"]))
 
-# ---- Tab 3: the site changes over the build (drift) ------------------------
+# ---- Tab 3: the same startup, every morning of the build ------------------
+@st.cache_data
+def load_weather_hist():
+    try:
+        w = weather.load_history()
+        w["rain24"] = w["precipitation"].rolling(24, min_periods=1).sum()
+        return w[["time", "shortwave_radiation", "rain24"]]
+    except Exception:
+        return None
+
+
+TIMES = {"07:00 morning rush": (7, 7.1), "12:30 after lunch": (12, 12.6), "15:15 after the afternoon break": (15, 15.3)}
+
 with tabs[2]:
-    st.write("A construction site is not a fixed system. Over 18 months the seasons turn (dark winter "
-             "mornings, heating load, a flat battery), the building grows and shades the solar trailer, "
-             "overnight plant charging grows every month (brief), and equipment develops faults. "
-             "**Does a model trained once go stale?** We compared a model frozen after month 12 with one "
-             "retrained at the start of every month on everything before it (walk-forward - it never sees "
-             "the month it predicts).")
+    st.write("Pick a startup and a month of the build. The model checks that **same startup on every working day** "
+             "of the build, each with that day's real weather and simulated battery level, so you can see how the "
+             "seasons and the growing site change the answer.")
+    log, wh = load_hourly_log(), load_weather_hist()
+    if log is None or wh is None:
+        st.info("This tab needs data/site_hourly_log.csv.gz and the weather file - run  python run_pipeline.py")
+    else:
+        c1, c2, c3 = st.columns(3)
+        with c1:
+            t3_prop = st.selectbox("Machine to start", ALL, index=ALL.index("compressor"), format_func=name, key="t3_prop")
+            t3_run = st.multiselect("Already running", [m for m in ALL if m != t3_prop],
+                                    default=[m for m in ["tower_crane", "hoist", "welder"] if m != t3_prop],
+                                    format_func=name, key="t3_run")
+        with c2:
+            last_opts = ["none"] + t3_run
+            t3_last = st.selectbox("Started just before it", last_opts, format_func=name, key="t3_last",
+                                   index=last_opts.index("hoist") if "hoist" in last_opts else 0)
+            t3_secs = st.slider("Seconds before", 0, 120, 4, key="t3_secs", disabled=(t3_last == "none"))
+        with c3:
+            t3_time = st.selectbox("Time of day", list(TIMES), key="t3_time")
+            month = st.slider("Build month", 1, 18, 7, key="t3_month",
+                              help="Month 1 = June 2024, month 7 = December 2024 (where the brief says the site is now).")
+        hr, hr_f = TIMES[t3_time]
+        d = log[(log["time"].dt.hour == hr) & (log["time"].dt.dayofweek < 5)].merge(wh, on="time", how="left")
+        d["shortwave_radiation"] = d["shortwave_radiation"].fillna(0.0)
+        d["rain24"] = d["rain24"].fillna(0.0)
+        rows = [scenario_row(running=t3_run, proposed=t3_prop, last_start=t3_last,
+                             secs_since_last_start=(600.0 if t3_last == "none" else float(t3_secs)),
+                             battery_soc=float(r.soc), solar_kw=float(r.solar_kw), temp_c=float(r.temp_c), hour=hr_f,
+                             light_load_hours_7d=float(r.light_load_hours_7d), hours_since_service=float(hss),
+                             rain_24h_mm=float(r.rain24), radiation_wm2=float(r.shortwave_radiation),
+                             build_month=int(r.build_month))
+                for r in d.itertuples()]
+        d["risk"] = pred.risk(rows)
+        d["verdict"] = d["risk"].map(pred.verdict)
+        d["flagged"] = d["verdict"] != "GO"
+        by_m = d.groupby("build_month").agg(flagged=("flagged", "mean"), risk=("risk", "median"),
+                                           battery=("soc", "median"), temp=("temp_c", "mean")).reset_index()
+        by_m["month_name"] = [(pd.Timestamp(cfg.BUILD_START) + pd.DateOffset(months=int(m) - 1)).strftime("%b %Y")
+                              for m in by_m["build_month"]]
+
+        st.markdown("**Share of working days when the model would say WAIT or STOP for this startup**")
+        if alt is not None:
+            st.altair_chart(alt.Chart(by_m).mark_bar().encode(
+                x=alt.X("build_month:O", title="build month"),
+                y=alt.Y("flagged:Q", title="days flagged", axis=alt.Axis(format="%")),
+                color=alt.condition(alt.datum.build_month == month, alt.value("#e4572e"), alt.value("#8aa1b8")),
+                tooltip=["month_name", alt.Tooltip("flagged:Q", format=".0%"),
+                         alt.Tooltip("battery:Q", title="median battery %", format=".0f"),
+                         alt.Tooltip("temp:Q", title="mean temp °C", format=".1f")]),
+                use_container_width=True)
+        else:
+            st.bar_chart(by_m.set_index("build_month")["flagged"])
+
+        dm = d[d["build_month"] == month].copy()
+        sel = by_m[by_m["build_month"] == month].iloc[0]
+        k1, k2, k3, k4 = st.columns(4)
+        k1.metric(f"Month {month}", sel["month_name"])
+        k2.metric("Days flagged", f"{int(dm['flagged'].sum())} of {len(dm)}")
+        k3.metric("Typical battery", f"{sel['battery']:.0f}%")
+        k4.metric("Average temperature", f"{sel['temp']:.1f} °C")
+
+        st.markdown(f"**Every working day in {sel['month_name']}: trip risk for this startup at {t3_time[:5]}**")
+        dm["date"] = dm["time"].dt.strftime("%a %d %b")
+        if alt is not None:
+            bars = alt.Chart(dm).mark_bar().encode(
+                x=alt.X("date:N", sort=None, title=None),
+                y=alt.Y("risk:Q", title="trip risk", axis=alt.Axis(format="%")),
+                color=alt.Color("verdict:N", scale=alt.Scale(domain=["GO", "WAIT", "STOP"],
+                                                             range=["#4c9f70", "#f0a202", "#d1495b"])),
+                tooltip=["date", alt.Tooltip("risk:Q", format=".1%"), "verdict",
+                         alt.Tooltip("soc:Q", title="battery %", format=".0f"),
+                         alt.Tooltip("temp_c:Q", title="temp °C", format=".1f"),
+                         alt.Tooltip("solar_kw:Q", title="solar kW", format=".1f")])
+            line = alt.Chart(pd.DataFrame({"t": [pred.threshold]})).mark_rule(strokeDash=[4, 4]).encode(y="t:Q")
+            st.altair_chart(bars + line, use_container_width=True)
+        else:
+            st.bar_chart(dm.set_index("date")["risk"])
+
+        worst, best = by_m.loc[by_m["risk"].idxmax()], by_m.loc[by_m["risk"].idxmin()]
+        if by_m["flagged"].max() == 0:
+            st.success("The model says GO for this startup on every working day of the build. Try a shorter gap, "
+                       "more machines running, or a bigger machine.")
+        elif by_m["flagged"].min() == 1:
+            st.error("The model flags this startup on every working day of the build - never do it this way.")
+        else:
+            st.write(f"For this startup, the riskiest month is **{worst['month_name']}** ({worst['flagged']:.0%} of days "
+                     f"flagged, typical battery {worst['battery']:.0f}%) and the safest is **{best['month_name']}** "
+                     f"({best['flagged']:.0%}, battery {best['battery']:.0f}%). The dashed line is the warning threshold.")
+        st.caption("Uses the hours-since-service value from the sidebar. Battery and solar come from the simulated "
+                   "site log; temperature and sunshine are real Open-Meteo values for that day.")
+
     m3 = load_json("results/metrics.json")
     drift = (m3 or {}).get("drift", {})
     if drift.get("months"):
-        dm = pd.DataFrame(drift["months"])
-        long = pd.concat([pd.DataFrame({"build month": dm["month"], "PR-AUC": dm[c], "model": lbl})
-                          for c, lbl in [("static_pr_auc", "frozen after month 12"),
-                                         ("adaptive_pr_auc", "retrained monthly"),
-                                         ("rule_pr_auc", "engineer's overlap rule")]])
-        if alt is not None:
-            st.altair_chart(alt.Chart(long).mark_line(point=True).encode(
-                x="build month:O", y="PR-AUC:Q", color="model:N"), use_container_width=True)
-        else:
-            st.line_chart(long.pivot(index="build month", columns="model", values="PR-AUC"))
-        sm = drift["summary"]
-        c1, c2, c3 = st.columns(3)
-        c1.metric("Frozen model, downtime-equiv. (min)", f"{sm['static_total_cost']:.0f}")
-        c2.metric("Retrained monthly", f"{sm['adaptive_total_cost']:.0f}",
-                  delta=f"{sm['adaptive_total_cost'] - sm['static_total_cost']:+.0f}", delta_color="inverse")
-        c3.metric("Overlap rule", f"{sm['rule_total_cost']:.0f}")
-        st.dataframe(dm.rename(columns={"month": "Month", "startups": "Startups", "trips": "Trips",
-                                        "static_pr_auc": "PR-AUC frozen", "adaptive_pr_auc": "PR-AUC retrained",
-                                        "rule_pr_auc": "PR-AUC rule", "static_cost": "Cost frozen",
-                                        "adaptive_cost": "Cost retrained", "rule_cost": "Cost rule"}).round(3),
-                     hide_index=True, use_container_width=True)
-        st.caption("Months 13-15 were also used to choose the model and threshold, so read them with care. "
-                   "Some months have few trips, so single-month numbers are noisy.")
-    log = load_hourly_log()
-    if log is not None:
-        st.markdown("**How the site changed (simulated log on real weather)**")
-        lg = log.copy()
-        lg["night"] = lg["time"].dt.hour.isin([22, 23, 0, 1, 2, 3, 4, 5])
-        lg["morning"] = lg["time"].dt.hour == 7
-        monthly = pd.DataFrame({
-            "overnight generator load (%)": lg[lg["night"]].groupby("build_month")["load_pct"].mean() * 100,
-            "battery at 07:00 (%)": lg[lg["morning"]].groupby("build_month")["soc"].mean(),
-            "solar (kW, daily mean)": lg.groupby("build_month")["solar_kw"].mean(),
-        })
-        monthly.index.name = "build month"
-        st.line_chart(monthly)
-        st.caption("Overnight load climbs as plant charging grows, but nothing starts overnight, so on its own "
-                   "it barely changes trip risk. The 07:00 battery level, which swings with the seasons, matters "
-                   "much more, because a charged battery helps the generator through a surge.")
+        with st.expander("Does the model itself go stale? (retraining experiment)"):
+            st.write("We compared a model frozen after month 12 with one retrained at the start of every month on "
+                     "everything before it (walk-forward - it never sees the month it predicts).")
+            dmx = pd.DataFrame(drift["months"])
+            long = pd.concat([pd.DataFrame({"build month": dmx["month"], "PR-AUC": dmx[c], "model": lbl})
+                              for c, lbl in [("static_pr_auc", "frozen after month 12"),
+                                             ("adaptive_pr_auc", "retrained monthly"),
+                                             ("rule_pr_auc", "engineer's overlap rule")]])
+            if alt is not None:
+                st.altair_chart(alt.Chart(long).mark_line(point=True).encode(
+                    x="build month:O", y="PR-AUC:Q", color="model:N"), use_container_width=True)
+            sm = drift["summary"]
+            st.write(f"Downtime-equivalent minutes over months 13-18: frozen **{sm['static_total_cost']:.0f}**, "
+                     f"retrained **{sm['adaptive_total_cost']:.0f}**, overlap rule **{sm['rule_total_cost']:.0f}**. "
+                     "Retraining did not clearly help: the site changes, but in ways the frozen model already "
+                     "handles (it learned from a full year of seasons).")
 
 # ---- Tab 4: performance ----------------------------------------------------
 with tabs[3]:

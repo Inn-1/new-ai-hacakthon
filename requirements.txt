@@ -1,6 +1,7 @@
-numpy>=1.24
-pandas>=2.0
-scikit-learn>=1.3
-joblib>=1.3
-streamlit>=1.32
-altair>=5.0
+# Exact versions the saved model was trained with (Python 3.11.4, macOS).
+numpy==2.4.6
+pandas==3.1.1
+scikit-learn==1.9.1
+joblib==1.6.0
+streamlit==1.67.0
+altair==6.3.0
