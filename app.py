@@ -20,7 +20,7 @@ ROOT = Path(__file__).resolve().parent
 sys.path.insert(0, str(ROOT))
 
 from src import site_config as cfg                      # noqa: E402
-from src import weather, advisor, planner, request_parser   # noqa: E402
+from src import weather, advisor, planner, request_parser, battery as battery_est   # noqa: E402
 from src.features import scenario_row                   # noqa: E402
 from src.predictor import Predictor                     # noqa: E402
 
@@ -52,6 +52,7 @@ def load_predictor():
 
 @st.cache_data(ttl=600, show_spinner=False)
 def load_weather_now():
+    # returns current conditions AND the last 7 days of hourly sunshine (for the battery estimate)
     return weather.fetch_current()
 
 
@@ -126,9 +127,27 @@ with st.sidebar:
     est_solar = radiation / 1000 * (cfg.ROOF_KWP + cfg.TRAILER_KWP) * cfg.PERFORMANCE_RATIO * 0.9
     solar_kw = st.number_input("Solar output (kW)", 0.0, 20.0, float(round(est_solar, 1)), 0.1,
                                help="Estimated from the sunshine figure; type the inverter reading if you have it.")
+    est = None
+    if wx.get("recent") is not None and len(wx["recent"]) > 24:
+        try:
+            est = battery_est.estimate_soc(wx["recent"])
+        except Exception:
+            est = None
     battery_missing = st.checkbox("Battery reading not available")
-    battery = None if battery_missing else st.slider("Battery charge (%)", 0, 100, 10,
-                                                      help="Month 7 is December: short days, the battery is often nearly flat in the morning.")
+    battery = None if battery_missing else st.slider(
+        "Battery charge (%)", 0, 100, int(round(est["soc"])) if est else 10,
+        help="Pre-filled from recent real sunshine. Move it if you have a reading from the battery display.")
+    if est and not battery_missing:
+        st.caption(f"🔋 Estimated **{est['soc']:.0f}%** from {wx['recent_label']}: the battery is only "
+                   f"charged by spare solar, so grey days leave it flat. Move the slider if you have a real reading.")
+        with st.expander("How was the battery estimated?"):
+            daily = pd.Series(est["daily_sun_kwh_m2"], name="sunshine (kWh/m² per day)")
+            daily.index = [str(d) for d in daily.index]
+            st.bar_chart(daily)
+            st.caption("Each hour of real sunshine is turned into solar power and replayed through the same "
+                       "battery equations the simulator uses (src/battery.py), starting 7 days ago.")
+    elif not est:
+        st.caption("No recent sunshine data available - set the battery level yourself.")
     rain_24h = st.number_input("Rain in the last 24 h (mm)", 0.0, 100.0, float(round(wx["rain_24h_mm"], 1)), 0.5)
     st.subheader("Generator log")
     hss = st.slider("Hours since last service", 0, 900, 500,
@@ -182,11 +201,19 @@ def show_recommendations(res, proposed):
 
 
 # ---------------------------------------------------------------------------
-tabs = st.tabs(["1 · Can I start it?", "2 · Plan a startup sequence", "3 · Same startup, every day",
-                "4 · How good is the model?", "5 · Ask in words (optional AI)"])
+def intro(what: str, requirement: str):
+    st.info(f"**What this tab is for:** {what}  \n**Brief requirement:** {requirement}")
+
+
+tabs = st.tabs(["1 · Can I start it?", "2 · Plan the morning", "3 · Which months are risky?",
+                "4 · The data", "5 · How good is the model?", "6 · Ask in words (optional AI)"])
 
 # ---- Tab 1: main path ------------------------------------------------------
 with tabs[0]:
+    intro("before switching a machine on, ask the trained model whether it will trip the generator. It answers "
+          "GO / WAIT / STOP, and if it's risky it asks itself again to find a safer option (wait, or switch "
+          "something off first). Judges: this is the main path.",
+          "#5 The model drives the product · #7 An interface someone else can use")
     c1, c2 = st.columns(2)
     with c1:
         running = st.multiselect("Machines already running", ALL, default=["tower_crane", "hoist", "welder"],
@@ -231,9 +258,10 @@ with tabs[0]:
 
 # ---- Tab 2: sequence planner ----------------------------------------------
 with tabs[1]:
-    st.write("Pick the machines you need to start (for example at 07:00 or after lunch). The planner tries "
-             "every order and gap, asks the model about each step, and recommends the safest plan (the quickest one if "
-             "several are about equally safe).")
+    intro("several machines to start at once (the 07:00 rush, after lunch)? The planner tries every order and "
+          "gap, scores each step with the trained model, and recommends the safest plan (the quickest one if "
+          "several are about equally safe).",
+          "an extra for creativity and technical complexity. The model makes every decision in this feature.")
     c1, c2 = st.columns(2)
     with c1:
         to_start = st.multiselect("Machines to start (up to 5)", ALL,
@@ -282,9 +310,10 @@ def load_weather_hist():
 TIMES = {"07:00 morning rush": (7, 7.1), "12:30 after lunch": (12, 12.6), "15:15 after the afternoon break": (15, 15.3)}
 
 with tabs[2]:
-    st.write("Pick a startup and a month of the build. The model checks that **same startup on every working day** "
-             "of the build, each with that day's real weather and simulated battery level, so you can see how the "
-             "seasons and the growing site change the answer.")
+    intro("pick one startup. The model checks it on every working day of the 18-month build, each with that "
+          "day's real weather and battery level, to show which months are dangerous. The slider picks which month "
+          "to zoom into.",
+          "an extra. It answers the judges' question \"What would happen on a day with no sun at all?\"")
     log, wh = load_hourly_log(), load_weather_hist()
     if log is None or wh is None:
         st.info("This tab needs data/site_hourly_log.csv.gz and the weather file - run  python run_pipeline.py")
@@ -323,18 +352,26 @@ with tabs[2]:
         by_m["month_name"] = [(pd.Timestamp(cfg.BUILD_START) + pd.DateOffset(months=int(m) - 1)).strftime("%b %Y")
                               for m in by_m["build_month"]]
 
-        st.markdown("**Share of working days when the model would say WAIT or STOP for this startup**")
+        by_m["label"] = (by_m["flagged"] * 100).round().astype(int).astype(str) + "%"
+        st.markdown("**Typical trip risk for this startup in each month of the build**  \n"
+                    "Bar height = median risk on a working day. Number on the bar = share of days the model "
+                    "would say WAIT or STOP. Dashed line = warning threshold.")
         if alt is not None:
-            st.altair_chart(alt.Chart(by_m).mark_bar().encode(
-                x=alt.X("build_month:O", title="build month"),
-                y=alt.Y("flagged:Q", title="days flagged", axis=alt.Axis(format="%")),
+            base = alt.Chart(by_m).encode(x=alt.X("build_month:O", title="build month"))
+            bars = base.mark_bar().encode(
+                y=alt.Y("risk:Q", title="median trip risk", axis=alt.Axis(format="%")),
                 color=alt.condition(alt.datum.build_month == month, alt.value("#e4572e"), alt.value("#8aa1b8")),
-                tooltip=["month_name", alt.Tooltip("flagged:Q", format=".0%"),
+                tooltip=[alt.Tooltip("month_name:N", title="month"),
+                         alt.Tooltip("risk:Q", title="median risk", format=".1%"),
+                         alt.Tooltip("flagged:Q", title="days flagged", format=".0%"),
                          alt.Tooltip("battery:Q", title="median battery %", format=".0f"),
-                         alt.Tooltip("temp:Q", title="mean temp °C", format=".1f")]),
-                use_container_width=True)
+                         alt.Tooltip("temp:Q", title="mean temp °C", format=".1f")])
+            labels = base.mark_text(dy=-7, color="#888888").encode(y="risk:Q", text="label:N")
+            thr = alt.Chart(pd.DataFrame({"t": [pred.threshold]})).mark_rule(
+                strokeDash=[4, 4], color="#d1495b").encode(y="t:Q")
+            st.altair_chart(bars + labels + thr, use_container_width=True)
         else:
-            st.bar_chart(by_m.set_index("build_month")["flagged"])
+            st.bar_chart(by_m.set_index("build_month")["risk"])
 
         dm = d[d["build_month"] == month].copy()
         sel = by_m[by_m["build_month"] == month].iloc[0]
@@ -394,8 +431,139 @@ with tabs[2]:
                      "Retraining did not clearly help: the site changes, but in ways the frozen model already "
                      "handles (it learned from a full year of seasons).")
 
-# ---- Tab 4: performance ----------------------------------------------------
+# ---- Tab 4: the data -------------------------------------------------------
+@st.cache_data
+def load_scenarios():
+    p = ROOT / "data" / "scenarios.csv.gz"
+    if not p.exists():
+        return None
+    try:
+        return pd.read_csv(p, parse_dates=["time"])
+    except Exception:
+        return None
+
+
+@st.cache_data
+def load_weather_daily():
+    try:
+        w = weather.load_history()
+    except Exception:
+        return None
+    w["day"] = w["time"].dt.normalize()
+    return w.groupby("day").agg(temperature=("temperature_2m", "mean"),
+                                sunshine=("shortwave_radiation", lambda x: x.sum() / 1000.0),
+                                rain=("precipitation", "sum")).reset_index()
+
+
 with tabs[3]:
+    intro("where every piece of data came from, how much there is, how it was cleaned and how it was split. "
+          "Only the weather is real; the electrical side is simulated, because no public dataset of "
+          "construction-site generator trips exists.",
+          "#4 Documented data: source, volume, preparation and split")
+    wd, sc, cal = load_weather_daily(), load_scenarios(), load_json("data/calibration.json")
+
+    st.subheader("1. Real data: 18 months of Toronto weather")
+    if wd is None:
+        st.warning("Weather file not found - run  python run_pipeline.py")
+    else:
+        st.write(f"**Source:** Open-Meteo historical weather API (free, no key, CC BY 4.0 - credit: "
+                 f"\"Weather data by Open-Meteo.com\"). Downloaded by `src/weather.py`. "
+                 f"**{len(wd) * 24:,} hourly rows**, {wd['day'].min():%d %b %Y} to {wd['day'].max():%d %b %Y}: "
+                 f"temperature, rain, solar radiation and cloud cover at the site's coordinates. These are "
+                 f"reanalysis values (weather-model estimates for that location), not a sensor on a real site. "
+                 f"Toronto is our assumption - the brief doesn't say where the site is.")
+        if alt is not None:
+            for col, title, mark in [("temperature", "daily mean temperature (°C)", "line"),
+                                     ("sunshine", "sunshine per day (kWh/m²)", "bar"),
+                                     ("rain", "rain per day (mm)", "bar")]:
+                ch = alt.Chart(wd).encode(x=alt.X("day:T", title=None), y=alt.Y(f"{col}:Q", title=title),
+                                          tooltip=[alt.Tooltip("day:T"), alt.Tooltip(f"{col}:Q", format=".1f")])
+                ch = ch.mark_line() if mark == "line" else ch.mark_bar()
+                st.altair_chart(ch.properties(height=150), use_container_width=True)
+        else:
+            st.line_chart(wd.set_index("day")[["temperature", "sunshine", "rain"]])
+        st.markdown("**How it was cleaned:** sorted by time and duplicate hours removed · gaps of up to 3 hours "
+                    "filled by interpolation · any remaining missing temperature filled with that day's mean · "
+                    "missing rain/sunshine set to 0 · negative values clipped to 0.")
+
+    st.subheader("2. Simulated data: the site, driven by that real weather")
+    st.markdown(
+        "`src/simulator.py` runs an 18-month build (month 1 = June 2024, month 7 = December 2024) **second by "
+        "second** through every working day:\n"
+        "* **real temperature** → heaters in the cabins and drying room\n"
+        "* **real rain** → dewatering pumps switching themselves on, panels washed clean\n"
+        "* **real sunshine** → solar output → battery charge → how much the battery can help the generator "
+        "through a startup surge, and floodlights on dark mornings\n"
+        "* every motor start → its surge, overlapping with any surge still dying away → **trip or no trip**")
+    if cal:
+        st.markdown(f"**Scenario-rate calibration (not validation):** the generator's surge capability was set to "
+                    f"**{cal['transient_kva_K']:.0f} kVA** so the site's normal routine trips "
+                    f"**{cal['routine_trips_months_1_7']} times in months 1-7** - the one number the brief gives. "
+                    f"We don't know when or why the real four trips happened, so this is not proof against real trips.")
+
+    st.subheader("3. How much data, and how it was split")
+    if sc is None:
+        st.warning("data/scenarios.csv.gz not found - run  python run_pipeline.py")
+    else:
+        sets = [("Train", cfg.TRAIN_MONTHS, "learn from"), ("Validation", cfg.VAL_MONTHS, "choose the model and threshold"),
+                ("Test", cfg.TEST_MONTHS, "final score, used once")]
+        rows_t = []
+        for nm, months, use in sets:
+            part = sc[sc["build_month"].isin(months)]
+            rows_t.append({"Set": nm, "Build months": f"{min(months)}-{max(months)}", "Used to": use,
+                           "Rows": f"{len(part):,}", "Routine startups": f"{(part['source'] == 'as_is').sum():,}",
+                           "What-if questions": f"{(part['source'] == 'what_if').sum():,}",
+                           "Trips": int(part["trip"].sum())})
+        st.dataframe(pd.DataFrame(rows_t), hide_index=True, use_container_width=True)
+        st.caption(f"{len(sc):,} startup rows in total. Split **by month, never at random**: random splitting would put "
+                   "near-identical moments from the same morning into both training and test (leakage). "
+                   "Routine startups are what the site really does; what-if questions ask \"what if I started "
+                   "machine X right now?\" at busy moments, because real trips are too rare to learn from alone.")
+
+        st.subheader("4. What the model can see - and what it can't")
+        c1, c2 = st.columns(2)
+        with c1:
+            st.markdown("**Inputs (things a real site can log)**\n"
+                        "* which machine is starting, which are running\n* generator load meter (with noise)\n"
+                        "* seconds since the last start, and which machine it was\n* battery % (5 % of readings missing)\n"
+                        "* solar output, temperature, rain in last 24 h, time of day\n"
+                        "* hours since service, light-load hours last week\n* spec-sheet starting kVA")
+        with c2:
+            st.markdown("**Hidden - never shown to the model**\n"
+                        "* how heavily the crane is loaded when it starts\n* motor-to-motor variation\n"
+                        "* whether the battery inverter actually helped\n* engine condition between services\n"
+                        "* the site's real temperature vs the weather-model value\n"
+                        "* random dip noise\n* a compressor fault injected only in month 17")
+        st.caption("Because these are hidden, the model can't just learn the simulator's formula back - the trap "
+                   "the brief warns about. `train.py` stops if a hidden column is ever used as an input.")
+
+        st.subheader("5. Example rows the model learned from")
+        show = ["time", "proposed", "last_start", "secs_since_last_start", "measured_load_kva", "battery_soc",
+                "solar_kw", "temp_c", "hours_since_service", "trip"]
+        ex = pd.concat([sc[sc["trip"] == 1].sample(4, random_state=1), sc[sc["trip"] == 0].sample(6, random_state=1)])
+        ex = ex[show].sort_values("time").copy()
+        ex["time"] = ex["time"].dt.strftime("%Y-%m-%d %H:%M:%S")
+        ex["proposed"] = ex["proposed"].map(name)
+        ex["last_start"] = ex["last_start"].map(name)
+        st.dataframe(ex.round(1), hide_index=True, use_container_width=True)
+        st.caption("trip = 1 means the generator tripped. Full file: data/scenarios.csv.gz.")
+
+    st.subheader("6. Every machine assumption (from src/site_config.py)")
+    st.dataframe(pd.DataFrame([{"Machine": v["label"], "Running kVA": v["run_kva"],
+                                "Starting surge (× running)": v["start_mult"], "Starting method": v["method"],
+                                "Starting kVA": round(v["run_kva"] * v["start_mult"], 1),
+                                "Surge dies away in (s)": v["tau_s"]} for v in cfg.MACHINES.values()]),
+                 hide_index=True, use_container_width=True)
+    st.caption("Direct-on-line motors draw about 6-8× their running current when starting; star-delta and soft "
+               "starters cut that to about 2.5-3.5×. Generator 100 kVA and battery 60 kWh are from the brief; "
+               "the inverter's 40 kVA surge help, panel wattage and trailer size are our assumptions - each one "
+               "is explained in a comment in site_config.py.")
+
+# ---- Tab 5: performance ----------------------------------------------------
+with tabs[4]:
+    intro("the model's report card on months it never saw: our metric, the baselines it has to beat, and where it "
+          "gets it wrong. It doesn't change when you click - it was measured once, when the model was trained.",
+          "#6 Honest evaluation: a metric, a baseline, and a failure case")
     m = load_json("results/metrics.json")
     cal = load_json("data/calibration.json")
     if m is None:
@@ -449,8 +617,11 @@ with tabs[3]:
                        f"{cal['routine_trips_months_1_7']} times in months 1-7, matching the brief. This is NOT "
                        f"validation against real trips - the brief doesn't say when or why they happened.")
 
-# ---- Tab 5: plain-English request (optional) ------------------------------
-with tabs[4]:
+# ---- Tab 6: plain-English request (optional) ------------------------------
+with tabs[5]:
+    intro("optional - type a request in plain English instead of using the menus. It uses a free Groq AI model "
+          "if a key is set, otherwise an offline keyword parser.",
+          "an extra (the free-API feature). It is NOT the AI component - the trained model still makes the prediction.")
     if request_parser.llm_available():
         st.success("AI parser on (Groq free tier). If it fails, the keyword parser takes over.")
     else:

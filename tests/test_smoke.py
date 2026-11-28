@@ -8,7 +8,7 @@ from pathlib import Path
 ROOT = Path(__file__).resolve().parent.parent
 sys.path.insert(0, str(ROOT))
 
-from src import site_config as cfg, advisor, planner, request_parser, weather   # noqa: E402
+from src import site_config as cfg, advisor, planner, request_parser, weather, battery   # noqa: E402
 from src.features import FEATURES, LEAK_COLUMNS                                  # noqa: E402
 from src.predictor import Predictor                                              # noqa: E402
 
@@ -45,6 +45,15 @@ def test_planner_returns_every_order():
 def test_weather_never_raises_offline():
     w = weather.fetch_current(timeout=0.001)     # far too short -> forces the fallback path
     assert w["source"] in ("live", "cached", "default") and "temp_c" in w
+
+
+def test_battery_estimate_follows_sunshine():
+    import pandas as pd
+    t = pd.date_range("2025-11-20", periods=24 * 7, freq="h")
+    dark = battery.estimate_soc(pd.DataFrame({"time": t, "shortwave_radiation": 0.0}))
+    sunny = battery.estimate_soc(pd.DataFrame({"time": t, "shortwave_radiation":
+                                               [600.0 if 9 <= x.hour <= 15 else 0.0 for x in t]}))
+    assert dark["soc"] < 10 and sunny["soc"] > 50, (dark["soc"], sunny["soc"])
 
 
 def test_keyword_parser():
