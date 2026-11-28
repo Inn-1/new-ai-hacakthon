@@ -66,6 +66,11 @@ site_config.py (assumptions)┘   (+ hidden truth, never a feature)    (rules, L
   permutation importance, PR curves, the failure case and the drift experiment.
 * `drift_experiment()`: for each month 13–18, compares the frozen model with one retrained on all earlier months.
 
+## battery.py
+* Replays the last 7 days of real hourly sunshine through the same battery equations as the simulator (charge from
+  spare solar, 4 kW evening drain, clipped 5-100 %). Starting a week back at 50 % means the starting guess hardly
+  matters by today. The result pre-fills the sidebar slider; a real reading can override it.
+
 ## predictor.py
 * `risk()` is where `model.predict_proba` is called.
 * `risk_with_range()`: each of the 300 trees votes. The 10th–90th percentile of the votes is shown as the spread.
@@ -102,8 +107,10 @@ December with the battery at 10 %. The model says WAIT at 5.7 % (threshold 4.7 %
 "Why?" table shows the risk falls most if the last start were long ago, and the advice is "wait 10 s → 0.5 %".
 
 **2. What would happen on a day with no sun at all?**
-The battery stays nearly flat, so it can't help the generator through a surge. Set the battery to 5 % and
-sunshine to 0 in the sidebar and the risk goes up. The planner then spaces starts further apart.
+The battery is charged only by spare solar, so after grey days it is nearly flat and can't help the generator
+through a surge. The app estimates the battery from the last 7 days of real sunshine (`src/battery.py`), so on a
+dark week the estimate drops and the risk goes up; the planner then spaces starts further apart. Tab 3 shows it
+across the whole build: the same startup is flagged on 0 % of summer days but 82-95 % of winter days.
 
 **3. What does your product get wrong?**
 Test-month failure: 14 Nov 2025, 09:16. The compressor started during a concrete pour (crane and pump running).

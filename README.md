@@ -35,12 +35,24 @@ streamlit run app.py
 
 The app opens at http://localhost:8501. **Start with tab 1 “Can I start it?”** (the main path).
 
+| Tab | What it's for | Brief requirement |
+|---|---|---|
+| 1 · Can I start it? | GO / WAIT / STOP for one startup, plus model-checked "what to do instead" | #5 model drives the product, #7 interface |
+| 2 · Plan the morning | best order and gaps for starting up to 5 machines | extra |
+| 3 · Which months are risky? | one startup checked on every working day of the 18-month build | extra |
+| 4 · The data | sources, volume, cleaning, split, hidden factors, assumptions | #4 documented data |
+| 5 · How good is the model? | metric, baselines, failure case (fixed results from training) | #6 honest evaluation |
+| 6 · Ask in words | optional plain-English request (free Groq API or offline keywords) | extra |
+
+The sidebar's **battery level is estimated from the last 7 days of real sunshine** (Open-Meteo, live), using the
+same battery equations as the simulator (`src/battery.py`). You can override it with a real reading.
+
 ### Optional commands
 | Command | What it does | Time |
 |---|---|---|
 | `python run_pipeline.py` | Rebuilds everything: weather → simulation → training → evaluation | ~1–2 min |
 | `python run_pipeline.py --refetch` | Same, but downloads the weather again from Open-Meteo | ~2 min |
-| `python tests/test_smoke.py` | 6 quick checks (model loads, no leakage, offline weather, planner, parser) | seconds |
+| `python tests/test_smoke.py` | 7 quick checks (model loads, no leakage, offline weather, battery, planner, parser) | seconds |
 | `python eval_parser.py` | Accuracy of the optional plain-English parser | seconds |
 
 If the saved model can't be loaded (e.g. a different scikit-learn version), the app says so and offers a
@@ -50,7 +62,8 @@ If the saved model can't be loaded (e.g. a different scikit-learn version), the 
 
 ## Offline / no-internet behaviour
 * Live weather fails → the sidebar shows **“Offline”** and uses typical conditions from the cached history
-  (`data/weather_toronto_hourly.csv`). Everything else works.
+  (`data/weather_toronto_hourly.csv`); the battery estimate uses the same week from the most recent year in that
+  history. Everything else works.
 * No Groq key or no internet → tab 5 uses the offline keyword parser and says so. The trip model is unaffected.
 
 ## Optional free AI key (tab 5 only)
@@ -68,7 +81,8 @@ setup_mac.command    double-click setup for Mac
 eval_parser.py       measures the plain-English parser
 src/
   site_config.py     EVERY assumption about the site, with the reason for each number
-  weather.py         Open-Meteo download, cleaning, offline fallback
+  weather.py         Open-Meteo download, cleaning, live weather + last 7 days, offline fallback
+  battery.py         battery estimate from real recent sunshine
   simulator.py       real weather -> simulated site -> startup events + hidden "truth"
   features.py        the model's inputs (only things a site could log)
   train.py           rule baselines, logistic regression, random forest, time-based split
@@ -81,7 +95,8 @@ data/                weather (real), scenarios + hourly log (simulated), calibra
 models/              surge_model.joblib (trained model + thresholds)
 results/             metrics.json, test_predictions.csv
 tests/               smoke tests + parser test set
-docs/                code walkthrough + three-page document draft
+docs/                code walkthrough (read before the live discussion)
+make_submission_zip.command   double-click to build the competition ZIP on your Desktop
 ```
 
 ## How the data was made (hybrid: real weather driving a modelled site)

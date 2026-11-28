@@ -84,7 +84,7 @@ def pct(x):
 
 pred = load_predictor()
 
-st.title("⚡ SurgeSense")
+st.title("SurgeSense")
 st.caption("Will starting this machine trip the site generator? A trained model answers, "
            "and suggests what to do instead.")
 
